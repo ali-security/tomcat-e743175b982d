@@ -240,6 +240,41 @@ public class TestParameters {
 
     }
 
+    @Test
+    public void testAddParametersLimitSizeNotExceeded() {
+        // CVE-2023-28709: rejected parameters must not be counted, otherwise
+        // the remaining part allowance (limit - size()) goes negative and the
+        // multipart part count limit is effectively disabled.
+        Parameters p = new Parameters();
+        p.setLimit(2);
+
+        p.addParameter("foo1", "value1");
+        p.addParameter("foo2", "value2");
+        Assert.assertEquals(2, p.size());
+
+        for (int i = 3; i < 6; i++) {
+            try {
+                p.addParameter("foo" + i, "value" + i);
+                Assert.fail("Expected IllegalStateException");
+            } catch (IllegalStateException ise) {
+                // Expected
+            }
+            Assert.assertEquals(2, p.size());
+        }
+    }
+
+    @Test
+    public void testProcessParametersLimitSizeNotExceeded() {
+        Parameters p = new Parameters();
+        p.setLimit(2);
+        p.setCharset(java.nio.charset.StandardCharsets.UTF_8);
+
+        byte[] query = "a=1&b=2&c=3&d=4".getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+        p.processParameters(query, 0, query.length);
+
+        Assert.assertEquals(2, p.size());
+    }
+
     private void validateParameters(Parameter[] parameters, Parameters p) {
         Enumeration<String> names = p.getParameterNames();
 
