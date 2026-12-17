@@ -18,6 +18,10 @@ package org.apache.catalina.servlets;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -247,6 +251,85 @@ public class TestWebdavServlet extends TomcatBaseTest {
         client.connect();
         client.processRequest(true);
         Assert.assertTrue(client.getResponseLine(), client.isResponse413());
+    }
+
+
+    /*
+     * COPY and MOVE both use the recursive copyResource(Map, String, String)
+     * method. When a collection containing WEB-INF or META-INF (e.g. the web
+     * application root) is copied, the special directories must not be copied
+     * to a location from where their content would be externally accessible.
+     */
+    @Test
+    public void testCopySkipsSpecialPaths() throws Exception {
+        doTestCopySpecialPaths(false);
+    }
+
+
+    @Test
+    public void testCopySpecialPathsAllowed() throws Exception {
+        doTestCopySpecialPaths(true);
+    }
+
+
+    private void doTestCopySpecialPaths(boolean allowSpecialPaths) throws Exception {
+
+        Tomcat tomcat = getTomcatInstance();
+
+        File docBase = new File(getTemporaryDirectory(), "webdav-copy-special-" + allowSpecialPaths);
+        addDeleteOnTearDown(docBase);
+        File webInf = new File(docBase, "WEB-INF");
+        File metaInf = new File(docBase, "META-INF");
+        Assert.assertTrue(webInf.mkdirs());
+        Assert.assertTrue(metaInf.mkdirs());
+        Files.write(new File(webInf, "secret.txt").toPath(), "web-inf-secret".getBytes(StandardCharsets.US_ASCII));
+        Files.write(new File(metaInf, "secret.txt").toPath(), "meta-inf-secret".getBytes(StandardCharsets.US_ASCII));
+
+        Context ctxt = tomcat.addContext("", docBase.getAbsolutePath());
+
+        WebdavServlet servlet = new WebdavServlet();
+        Wrapper webdavServlet = Tomcat.addServlet(ctxt, "webdav", servlet);
+        webdavServlet.addInitParameter("readonly", "false");
+        if (allowSpecialPaths) {
+            webdavServlet.addInitParameter("allowSpecialPaths", "true");
+        }
+        webdavServlet.setLoadOnStartup(1);
+
+        ctxt.addServletMappingDecoded("/*", "webdav");
+        tomcat.start();
+
+        Method copyResource = WebdavServlet.class.getDeclaredMethod("copyResource", Map.class, String.class,
+                String.class);
+        copyResource.setAccessible(true);
+
+        doTestCopySpecialPath(servlet, copyResource, docBase, allowSpecialPaths, "/WEB-INF", "/leaked-web-inf",
+                "web-inf-secret");
+        doTestCopySpecialPath(servlet, copyResource, docBase, allowSpecialPaths, "/META-INF", "/leaked-meta-inf",
+                "meta-inf-secret");
+    }
+
+
+    private void doTestCopySpecialPath(WebdavServlet servlet, Method copyResource, File docBase,
+            boolean allowSpecialPaths, String source, String dest, String expectedContent) throws Exception {
+
+        Map<String,Integer> errorList = new HashMap<>();
+        Boolean result = (Boolean) copyResource.invoke(servlet, errorList, source, dest);
+
+        Assert.assertTrue(result.booleanValue());
+        Assert.assertTrue(errorList.toString(), errorList.isEmpty());
+
+        File copied = new File(docBase, dest.substring(1) + File.separator + "secret.txt");
+        Assert.assertEquals(Boolean.valueOf(allowSpecialPaths), Boolean.valueOf(copied.exists()));
+
+        ByteChunk res = new ByteChunk();
+        int rc = getUrl("http://localhost:" + getPort() + dest + "/secret.txt", res, null);
+        if (allowSpecialPaths) {
+            Assert.assertEquals(HttpServletResponse.SC_OK, rc);
+            Assert.assertEquals(expectedContent, res.toString());
+        } else {
+            Assert.assertEquals(HttpServletResponse.SC_NOT_FOUND, rc);
+            Assert.assertFalse(new File(docBase, dest.substring(1)).exists());
+        }
     }
 
 
