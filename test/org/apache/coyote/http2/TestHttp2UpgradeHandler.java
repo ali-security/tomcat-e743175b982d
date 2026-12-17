@@ -18,6 +18,8 @@ package org.apache.coyote.http2;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 
 import org.junit.Assert;
 import org.junit.Test;
@@ -216,5 +218,138 @@ public class TestHttp2UpgradeHandler extends Http2TestBase {
             headersPayload.clear();
             dataFramePayload.clear();
         }
+    }
+
+
+    /*
+     * A stream that is reset because the request headers exceed the configured limits must not be removed from the
+     * active stream count without having been added to it. Such mis-counting leaves the active stream count non-zero
+     * which disables the keep-alive timeout and leaves the connection open indefinitely.
+     */
+    @Test
+    public void testActiveStreamCountWithExcessiveHeaders() throws Exception {
+        // Short keep-alive timeout so the test completes sooner
+        enableHttp2(200, false, 10000, 10000, 3000, 5000, 5000);
+        http2Protocol.setMaxHeaderCount(10);
+
+        Tomcat tomcat = getTomcatInstance();
+
+        Context ctxt = tomcat.addContext("", null);
+        Tomcat.addServlet(ctxt, "simple", new SimpleServlet());
+        ctxt.addServletMappingDecoded("/simple", "simple");
+
+        tomcat.start();
+
+        openClientConnection();
+        doHttpUpgrade();
+        sendClientPreface();
+        validateHttp2InitialResponse();
+
+        byte[] frameHeader = new byte[9];
+        ByteBuffer headersPayload = ByteBuffer.allocate(1024);
+
+        List<Header> headers = new ArrayList<>();
+        headers.add(new Header(":method", "GET"));
+        headers.add(new Header(":scheme", "http"));
+        headers.add(new Header(":path", "/simple"));
+        headers.add(new Header(":authority", "localhost:" + getPort()));
+        for (int i = 0; i < 20; i++) {
+            headers.add(new Header("x-test-" + i, "value"));
+        }
+        buildGetRequest(frameHeader, headersPayload, null, headers, 3);
+        writeFrame(frameHeader, headersPayload);
+
+        // Too many headers - stream is reset
+        parser.readFrame();
+        Assert.assertEquals("3-RST-[11]\n", output.getTrace());
+        output.clearTrace();
+
+        // No streams are active so the keep-alive timeout should close the
+        // connection. If the active stream count is wrong the connection is
+        // never closed and this read times out.
+        parser.readFrame();
+        Assert.assertEquals("0-Goaway-[1]-[0]-[null]", output.getTrace());
+    }
+
+
+    /*
+     * Streams created by a PRIORITY frame before the HEADERS frame arrives must be counted as active once they are
+     * opened, else completing them leaves the active stream count non-zero.
+     */
+    @Test
+    public void testActiveStreamCountWithPriorityBeforeHeaders() throws Exception {
+        // Short keep-alive timeout so the test completes sooner
+        enableHttp2(200, false, 10000, 10000, 3000, 5000, 5000);
+
+        Tomcat tomcat = getTomcatInstance();
+
+        Context ctxt = tomcat.addContext("", null);
+        Tomcat.addServlet(ctxt, "simple", new SimpleServlet());
+        ctxt.addServletMappingDecoded("/simple", "simple");
+
+        tomcat.start();
+
+        openClientConnection();
+        doHttpUpgrade();
+        sendClientPreface();
+        validateHttp2InitialResponse();
+
+        // Creates stream 3 in the idle state
+        sendPriority(3, 0, 15);
+        // Opens stream 3
+        sendSimpleGetRequest(3);
+        readSimpleGetResponse();
+        Assert.assertEquals(getSimpleResponseTrace(3), output.getTrace());
+        output.clearTrace();
+
+        // No streams are active so the keep-alive timeout should close the
+        // connection. If the active stream count is wrong the connection is
+        // never closed and this read times out.
+        parser.readFrame();
+        Assert.assertEquals("0-Goaway-[3]-[0]-[null]", output.getTrace());
+    }
+
+
+    /*
+     * Streams where the response is completed by a HEADERS frame with the end of stream flag set (i.e. responses
+     * without a body) must be removed from the active stream count.
+     */
+    @Test
+    public void testActiveStreamCountWithHeadersOnlyResponse() throws Exception {
+        // Short keep-alive timeout so the test completes sooner
+        enableHttp2(200, false, 10000, 10000, 3000, 5000, 5000);
+
+        Tomcat tomcat = getTomcatInstance();
+
+        Context ctxt = tomcat.addContext("", null);
+        Tomcat.addServlet(ctxt, "simple", new SimpleServlet());
+        ctxt.addServletMappingDecoded("/simple", "simple");
+        Tomcat.addServlet(ctxt, "noContent", new NoContentServlet());
+        ctxt.addServletMappingDecoded("/noContent", "noContent");
+
+        tomcat.start();
+
+        openClientConnection();
+        doHttpUpgrade();
+        sendClientPreface();
+        validateHttp2InitialResponse();
+
+        byte[] frameHeader = new byte[9];
+        ByteBuffer headersPayload = ByteBuffer.allocate(128);
+        buildGetRequest(frameHeader, headersPayload, null, 3, "/noContent");
+        writeFrame(frameHeader, headersPayload);
+
+        // 204 response - headers only with end of stream flag
+        parser.readFrame();
+        String trace = output.getTrace();
+        Assert.assertTrue(trace, trace.startsWith("3-HeadersStart\n3-Header-[:status]-[204]\n"));
+        Assert.assertTrue(trace, trace.endsWith("3-HeadersEnd\n3-EndOfStream\n"));
+        output.clearTrace();
+
+        // No streams are active so the keep-alive timeout should close the
+        // connection. If the active stream count is wrong the connection is
+        // never closed and this read times out.
+        parser.readFrame();
+        Assert.assertEquals("0-Goaway-[3]-[0]-[null]", output.getTrace());
     }
 }
