@@ -59,6 +59,19 @@ public class TestRequestUtilNormalize {
         parameterSets.add(new String[] { "/a/b/.", "/a/b" });
         parameterSets.add(new String[] { "/a/b/../", "/a/" });
         parameterSets.add(new String[] { "/a/b/./", "/a/b/" });
+        parameterSets.add(new String[] { "/a//b/./c/../d", "/a/b/d" });
+        parameterSets.add(new String[] { "/a/b/c/../../d", "/a/d" });
+        parameterSets.add(new String[] { "///a///b///", "/a/b/" });
+        parameterSets.add(new String[] { "/a/./b/./", "/a/b/" });
+        parameterSets.add(new String[] { "/a/b/../../..", null });
+        parameterSets.add(new String[] { "/./a", "/a" });
+        parameterSets.add(new String[] { "/../a", null });
+        parameterSets.add(new String[] { "a/../../b", null });
+        parameterSets.add(new String[] { "/a/.b/..c/", "/a/.b/..c/" });
+        parameterSets.add(new String[] { "/a/.../b", "/a/.../b" });
+        parameterSets.add(new String[] { "/a/b/c/..", "/a/b" });
+        parameterSets.add(new String[] { "/a//..//b", "/b" });
+        parameterSets.add(new String[] { "/a/..//./b/", "/b/" });
 
         return parameterSets;
     }

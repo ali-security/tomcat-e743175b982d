@@ -278,6 +278,32 @@ public class TestRequestGetContextPath {
     }
 
 
+    @Test
+    public void testGetContextPathEncodedMultiSegmentMultipleSlashes() {
+        doTestGetContextPathEncoded("/a/b", "/a//b/c", "/a//b");
+        doTestGetContextPathEncoded("/a/b", "/a///b//c", "/a///b");
+        doTestGetContextPathEncoded("/a/b", "/x//../a/b/c", "/x//../a/b");
+        doTestGetContextPathEncoded("/examples", "/examples//", "/examples");
+    }
+
+
+    /*
+     * Each run of adjacent slashes must not create a candidate context path per slash as normalizing each of those
+     * candidates makes the processing O(n^2).
+     */
+    @Test(timeout = 10000)
+    public void testGetContextPathEncodedManyAdjacentSlashes() {
+        StringBuilder slashes = new StringBuilder();
+        for (int i = 0; i < 200000; i++) {
+            slashes.append('/');
+        }
+        doTestGetContextPathEncoded("/examples", "/x" + slashes + "../examples/async/async0",
+                "/x" + slashes + "../examples");
+        doTestGetContextPathEncoded("/examples", "/examples" + slashes + "async/async0", "/examples");
+        doTestGetContextPathEncoded("/a/b", "/a" + slashes + "b" + slashes + "c", "/a" + slashes + "b");
+    }
+
+
     private static void doTestGetContextPathEncoded(String canonicalContextPath, String requestUri, String expected,
             String encodedSolidusHandling) {
         Connector connector = new Connector();

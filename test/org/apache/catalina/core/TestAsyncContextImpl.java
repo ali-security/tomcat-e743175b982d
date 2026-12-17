@@ -2759,6 +2759,37 @@ public class TestAsyncContextImpl extends TomcatBaseTest {
 
 
     /*
+     * A long run of adjacent slashes in the request URI must not make deriving the context path for the dispatch
+     * O(n^2) (or worse) as that would allow a single request to tie up a container thread.
+     */
+    @Test(timeout = 30000)
+    public void testAsyncDispatchManyAdjacentSlashesBeforeContextPath() throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+        Assert.assertTrue(tomcat.getConnector().setProperty("maxHttpHeaderSize", "65536"));
+        Context context = tomcat.addContext("/test", null);
+        // Disable class path scanning - it slows the tests down by almost an order of magnitude
+        ((StandardJarScanner) context.getJarScanner()).setScanClassPath(false);
+
+        Wrapper w = Tomcat.addServlet(context, "semicolon", new AsyncDispatchPathInfoServlet());
+        w.setAsyncSupported(true);
+        context.addServletMappingDecoded("/semicolon/*", "semicolon");
+        tomcat.start();
+
+        StringBuilder path = new StringBuilder("/x");
+        for (int i = 0; i < 30000; i++) {
+            path.append('/');
+        }
+        path.append("../test/semicolon/foo");
+
+        ByteChunk responseBody = new ByteChunk();
+        int rc = getUrl("http://localhost:" + getPort() + path, responseBody, null);
+
+        Assert.assertEquals(200, rc);
+        Assert.assertEquals("/foo|/foo", responseBody.toString());
+    }
+
+
+    /*
      * The path for the dispatch in AsyncContext.dispatch() is derived by the container so, if it can't be used, the
      * application can't be expected to recover. If the caller is not the container thread that is processing the
      * request there is nothing to handle the exception so the container must complete the request rather than leave
